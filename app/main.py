@@ -1,25 +1,27 @@
-import os
+from typing import Literal
 
+import httpx
 import psycopg
-from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
 
-load_dotenv()  # copy values from .env into os.environ
-
-# Defaults fit running on the Mac; inside Docker we'll set DB_HOST=db, DB_PORT=5432.
-DB_URL = (
-    f"postgresql://{os.environ['POSTGRES_USER']}:{os.environ['POSTGRES_PASSWORD']}"
-    f"@{os.getenv('DB_HOST', 'localhost')}:{os.getenv('DB_PORT', '5434')}"
-    f"/{os.environ['POSTGRES_DB']}"
-)
+from app.answer import answer_question
+from app.config import EMBED_MODEL, LLM_MODEL, TOP_K
+from app.db import connect
 
 app = FastAPI(title="Georgian Bank FAQ bot — UNOFFICIAL DEMO, not a Credo Bank service")
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=3, max_length=500)
+    llm: Literal["qwen3:14b", "gemma4:12b"] = LLM_MODEL
+    k: int = Field(default=TOP_K, ge=1, le=10)
 
 
 @app.get("/health")
 def health():
     try:
-        with psycopg.connect(DB_URL, connect_timeout=3) as conn:
+        with connect() as conn:
             row = conn.execute(
                 "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
             ).fetchone()
@@ -27,3 +29,16 @@ def health():
         # Don't echo the driver error: it can contain host/user details.
         raise HTTPException(status_code=503, detail="database unreachable")
     return {"status": "ok", "pgvector": row[0] if row else None}
+
+
+@app.post("/ask")
+def ask(req: AskRequest):
+    # Plain `def`: the work below is blocking, so FastAPI runs it in a thread pool.
+    try:
+        return answer_question(req.question, req.llm, EMBED_MODEL, req.k)
+    except psycopg.OperationalError:
+        raise HTTPException(status_code=503, detail="database unreachable")
+    except httpx.ConnectError:
+        raise HTTPException(status_code=503, detail="LLM server (Ollama) unreachable")
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="LLM took too long")
