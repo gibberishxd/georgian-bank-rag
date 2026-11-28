@@ -13,7 +13,7 @@ from functools import lru_cache
 import httpx
 import numpy as np
 
-from app.config import OLLAMA_URL
+from app.config import EMBED_DEVICE, OLLAMA_URL
 
 
 class Embedder:
@@ -42,12 +42,12 @@ class Embedder:
 
 
 class HuggingFaceEmbedder(Embedder):
-    """Runs a Hugging Face model in this Python process (Apple GPU if available)."""
+    """Runs a Hugging Face model in this Python process."""
 
     def __init__(self, hf_id, **kwargs):
         super().__init__(**kwargs)
         from sentence_transformers import SentenceTransformer  # slow import, so here
-        self.model = SentenceTransformer(hf_id)
+        self.model = SentenceTransformer(hf_id, device=EMBED_DEVICE)
 
     def _embed(self, texts):
         return list(self.model.encode(texts, batch_size=16, normalize_embeddings=True))
