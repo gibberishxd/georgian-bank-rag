@@ -3,3 +3,6 @@
 __pycache__/
 *.pyc
 .DS_Store
+
+# Scraped bank pages: kept local, not published (re-create with scripts/collect.py)
+data/
