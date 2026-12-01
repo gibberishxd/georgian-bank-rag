@@ -158,3 +158,21 @@ missing, and an English or mixed-language question. Measure hit rate@5 per embed
 Simple UI, agents/tools, reranking, hybrid BM25 + vector search, calibrated "don't know" threshold,
 HNSW index, connection pool, containerized API, deployment (GCP/Vertex AI), Gemini comparison,
 PII masking, prompt-injection tests, speech (Whisper STT, Georgian TTS), LoRA fine-tuning.
+
+---
+
+# Run 2 (2026-12-01, branch `step3-full-app`) — partial, stopped at usage limit
+
+Built and run: PII masking + injection guard (`app/pii.py`, `app/guard.py`, 8 parametrized tests → 19 pass),
+`POST /search`, `/health` checks DB + Ollama, masked request log, voice (`/transcribe` Whisper large-v3,
+`/speak` Piper `ka_GE-natia`), web UI at `/`. Checked with curl and a headless Chromium (fake mic): no console errors.
+
+Observed (honest):
+- Whisper **large-v3-turbo** = garbage for Georgian; large-v3 OK on clean synthetic speech, 12–38 s per clip on M1.
+  Fake-mic transcript in the browser was poor ("ბადიანი ანავრის მინიმალ ურიშენად").
+- MMS-TTS has no Georgian; Piper voice is **GPL-3.0** (dataset: RHVoice).
+- gemma4 answered "nominal 10.05% and effective 10.05%" for the 12-month row: check the effective rate in the data.
+- Retrieval took 4.8 s once inside `/ask` (138 ms another time): still not investigated.
+- Injection guard is keywords only; PII card check can mask a random Luhn-valid 13–19 digit number.
+
+Not done yet: token-cost script (Georgian vs English), injection-check script, README/LEARN updates, WER on real recordings (yours, hint: WER = (substitutions+deletions+insertions)/reference words).
