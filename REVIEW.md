@@ -1,19 +1,19 @@
 # REVIEW.md — autonomous run, 2026-11-29
 
-Branch: `step2-rag-pipeline` (8 commits on top of `93fd4b0`, not pushed).
+Branch: `step2-rag-pipeline` (8 commits on top of `8aacb53`, not pushed).
 `scripts/collect.py` and `data/raw/` were left **uncommitted and unchanged**.
 
 ## 1. What was built
 
 | Commit | What |
 |---|---|
-| `a86e98d` | `app/chunking.py`: heading/FAQ-aware chunker, one chunk per table row, comment stripped + `from_image` flag; 6 tests |
-| `baaba14` | `db/schema.sql` (shared `chunks` + one vector table per model), `app/config.py`, `app/db.py` |
-| `c80716b` | `app/embeddings.py`: bge-m3, e5-large (Hugging Face), nomic (Ollama) behind one `Embedder` interface with prefixes and size check; 2 tests; pinned deps |
-| `6659140` | `app/ingest.py`: re-runnable ingestion |
-| `145275b` | `app/retrieval.py` + `app/search.py` CLI |
-| `6f796a1` | Embeddings on CPU by default (fixes a GPU out-of-memory crash) |
-| `7a92b0e` | `app/answer.py` + `POST /ask`; 3 tests |
+| `350b428` | `app/chunking.py`: heading/FAQ-aware chunker, one chunk per table row, comment stripped + `from_image` flag; 6 tests |
+| `a8e030b` | `db/schema.sql` (shared `chunks` + one vector table per model), `app/config.py`, `app/db.py` |
+| `37e5c67` | `app/embeddings.py`: bge-m3, e5-large (Hugging Face), nomic (Ollama) behind one `Embedder` interface with prefixes and size check; 2 tests; pinned deps |
+| `32eefa2` | `app/ingest.py`: re-runnable ingestion |
+| `cd2625b` | `app/retrieval.py` + `app/search.py` CLI |
+| `74212ac` | Embeddings on CPU by default (fixes a GPU out-of-memory crash) |
+| `6e68c58` | `app/answer.py` + `POST /ask`; 3 tests |
 | (this commit) | README.md, LEARN.md, REVIEW.md |
 
 ## 2. How to run
@@ -169,12 +169,12 @@ PII masking, prompt-injection tests, speech (Whisper STT, Georgian TTS), LoRA fi
 
 | Commit | What |
 |---|---|
-| `6301f4c` | `app/pii.py` (ID, card+Luhn, IBAN, phone, email masking), `app/guard.py` (keyword injection guard), wired into `/ask`; tests |
-| `31c1774` | `POST /search`, `/health` checks DB **and** Ollama, one log line per `/ask` with the **masked** question |
-| `0f28315` | `app/voice.py`: `POST /transcribe` (Whisper large-v3, CPU int8), `POST /speak` (Piper Georgian voice); pinned deps |
-| `373f2e6` | Web page at `/` (`app/static/index.html`): ask, search-only, mic, play answer |
-| `9f5cff4` | `scripts/token_compare.py` |
-| `53bdf66` | `scripts/injection_check.py` + the output checks it showed were needed (see R2.3) |
+| `2a8c419` | `app/pii.py` (ID, card+Luhn, IBAN, phone, email masking), `app/guard.py` (keyword injection guard), wired into `/ask`; tests |
+| `47730e9` | `POST /search`, `/health` checks DB **and** Ollama, one log line per `/ask` with the **masked** question |
+| `9b94cde` | `app/voice.py`: `POST /transcribe` (Whisper large-v3, CPU int8), `POST /speak` (Piper Georgian voice); pinned deps |
+| `3148c23` | Web page at `/` (`app/static/index.html`): ask, search-only, mic, play answer |
+| `d3fb803` | `scripts/token_compare.py` |
+| `92c6e8c` | `scripts/injection_check.py` + the output checks it showed were needed (see R2.3) |
 | (this commit) | README, LEARN sections 8–12, this section |
 
 How to run: as in section 2, then open http://127.0.0.1:8000. Scripts:
