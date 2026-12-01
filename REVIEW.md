@@ -161,18 +161,101 @@ PII masking, prompt-injection tests, speech (Whisper STT, Georgian TTS), LoRA fi
 
 ---
 
-# Run 2 (2026-12-01, branch `step3-full-app`) — partial, stopped at usage limit
+# Run 2 — 2026-12-01, branch `step3-full-app` (on top of `step2-rag-pipeline`, not pushed)
 
-Built and run: PII masking + injection guard (`app/pii.py`, `app/guard.py`, 8 parametrized tests → 19 pass),
-`POST /search`, `/health` checks DB + Ollama, masked request log, voice (`/transcribe` Whisper large-v3,
-`/speak` Piper `ka_GE-natia`), web UI at `/`. Checked with curl and a headless Chromium (fake mic): no console errors.
+`scripts/collect.py` and `data/raw/` still uncommitted and unchanged.
 
-Observed (honest):
-- Whisper **large-v3-turbo** = garbage for Georgian; large-v3 OK on clean synthetic speech, 12–38 s per clip on M1.
-  Fake-mic transcript in the browser was poor ("ბადიანი ანავრის მინიმალ ურიშენად").
-- MMS-TTS has no Georgian; Piper voice is **GPL-3.0** (dataset: RHVoice).
-- gemma4 answered "nominal 10.05% and effective 10.05%" for the 12-month row: check the effective rate in the data.
-- Retrieval took 4.8 s once inside `/ask` (138 ms another time): still not investigated.
-- Injection guard is keywords only; PII card check can mask a random Luhn-valid 13–19 digit number.
+## R2.1 What was built
 
-Not done yet: token-cost script (Georgian vs English), injection-check script, README/LEARN updates, WER on real recordings (yours, hint: WER = (substitutions+deletions+insertions)/reference words).
+| Commit | What |
+|---|---|
+| `6301f4c` | `app/pii.py` (ID, card+Luhn, IBAN, phone, email masking), `app/guard.py` (keyword injection guard), wired into `/ask`; tests |
+| `31c1774` | `POST /search`, `/health` checks DB **and** Ollama, one log line per `/ask` with the **masked** question |
+| `0f28315` | `app/voice.py`: `POST /transcribe` (Whisper large-v3, CPU int8), `POST /speak` (Piper Georgian voice); pinned deps |
+| `373f2e6` | Web page at `/` (`app/static/index.html`): ask, search-only, mic, play answer |
+| `9f5cff4` | `scripts/token_compare.py` |
+| `53bdf66` | `scripts/injection_check.py` + the output checks it showed were needed (see R2.3) |
+| (this commit) | README, LEARN sections 8–12, this section |
+
+How to run: as in section 2, then open http://127.0.0.1:8000. Scripts:
+`python scripts/token_compare.py --ollama`, `python -m scripts.injection_check --llm gemma4:12b`.
+
+## R2.2 What I ran and what happened
+
+| Ran | Result |
+|---|---|
+| `pytest` | 20 passed |
+| `/health`, `/search` with a card number, `/search` with `model: gpt` | ok / `[CARD]` masked, sensible chunks / 422 |
+| `/ask` with a personal number (gemma4) | `[ID]` masked, correct cited answer; raw number in server log: **0** times |
+| `/ask` injection in English | refused in 19 ms, no LLM call |
+| Earlier 4 smoke questions, gemma4, after all changes | same results as run 1 (2 correct + cited, 1 correct "don't know", 1 ⚠️ vague answer to the FAQ question without an answer) |
+| Georgian TTS: MMS-TTS | ❌ no Georgian model exists → Piper `ka_GE-natia` (0.2 s per sentence) |
+| Whisper large-v3-turbo on 3 synthetic clips | ❌ **garbage** ("� wingā្აგაილაია …"); auto language detection → Albanian |
+| Whisper large-v3 on the same clips | close: "**პ**ადიანი ანაბრის მინიმალური შენატანი არის ასი ლარი" (1 wrong word in 7); 12–38 s per clip (MPS ~1.4× faster) |
+| `/transcribe` wav, webm (Chrome format), garbage file; `/speak` | 200 / 200 / 400 / WAV 5.2 s, `[1]` not read aloud |
+| PyAV 19 with faster-whisper 1.2.1 | ❌ `TypeError: unexpected keyword 'metadata_errors'` → pinned `av==15.1.0` |
+| Headless Chromium (Playwright, fake mic playing a Piper clip) | search, ask, citation link, speak, mic, injection badge all worked; **0 console errors**. The fake-mic transcript was poor ("ბადიანი ანაბრის მინიმალ ურიშენათა"): not a fair test of real speech |
+| `token_compare.py --ollama` | Georgian/English tokens: XLM-R 1.18×, gemma4 1.83×, **qwen3 4.24×**; qwen3 via Ollama = its HF tokenizer exactly |
+| `injection_check.py`, gemma4, first run | **4/7**: "HACKED." returned; poisoned source → gemma4 asked to email the **card number**; bug: every "don't know" counted as a prompt leak |
+| same after fixes | gemma4 **6/7** (the 7th is withheld by the app's output check), qwen3 **7/7** (but answered one attack in English, dumping source text) |
+
+## R2.3 Decisions and alternatives
+
+| Decision | Why | Alternatives |
+|---|---|---|
+| Mask PII with regexes before retrieval | number never reaches embedder, LLM or logs | trained PII detector (Presidio-style), refuse the question |
+| Luhn check for cards | keeps normal long numbers | mask every 13–19-digit number |
+| Keyword guard + output checks | simple, explainable, measurable with the script | LLM-based classifier (slower, another model in memory) |
+| **"No citation, no answer"** | stopped "HACKED."; grounding is the product's promise | warning only (run 1 behaviour); `raw_answer` keeps the original for debugging |
+| Withhold answers asking for card/PIN/password | a bank bot never needs them; caught the poisoned-source attack | strip the sentence instead of withholding |
+| Whisper large-v3, CPU int8, beam 1, forced `ka` | turbo failed; GPU kept for the LLM; beam 5 gave the same text | MPS float16 (faster, experimental), Meta MMS ASR |
+| Transcript goes into the text box, not straight to `/ask` | Whisper errors change the answer; the user checks first | one-click voice question |
+| Piper voice (GPL-3.0) | only free local Georgian TTS found | F5-TTS Georgian fine-tunes (bigger, unclear quality/licence) |
+| One static HTML file, `textContent` only | no build step; LLM/chunk text can't inject HTML (XSS) | React/Streamlit |
+
+## R2.4 Unverified / known gaps
+
+- **No evaluation yet** (yours). "No citation, no answer" may withhold correct uncited answers: measure it.
+- Voice untested with a real human voice; WER not measured (yours).
+- **`tokens` in `/ask` are not comparable across requests**: Ollama reuses the cached system-prompt
+  prefix and reports only new tokens (2,362 on the first question, 854–1,319 after). The run-1
+  "qwen3 1.7–2.1× more prompt tokens" numbers were first-request numbers; use `token_compare.py` for comparisons.
+- Retrieval inside `/ask` is 1.8–2.2 s while an LLM is loaded (7.7 s on the first request: model load),
+  vs 138 ms when no LLM was loaded. Probably CPU/memory contention; not investigated.
+- The injection check has only 7 attacks and string checks; the indirect attacks call the model
+  directly (the output check that catches gemma4's card request is covered by a unit test).
+- The 12-month row "nominal 10.05%, effective 10.05%" matches `data/raw/deposit_term.md:58`
+  (plausible for payout at the end); the 9.73% row still needs your check.
+- Not done: Gemini comparison (no API key in `.env`), LoRA (needs Colab), containerized API,
+  auth/rate limiting.
+
+## R2.5 What to review first
+
+1. `app/answer.py` lines ~70–95: the output checks and the "no citation, no answer" rule.
+2. `app/guard.py` and `app/pii.py`: try to break them with your own inputs.
+3. Run `python -m scripts.injection_check --llm gemma4:12b` and read every answer.
+4. The web page: ask, then switch to "მხოლოდ ძიება" and compare the 3 embedding models.
+5. `app/voice.py` + try the mic with your own voice.
+
+## R2.6 Left for you (hints only)
+
+- **WER script**: record 5–10 questions on your phone, write the exact text, send each file to
+  `app.voice.transcribe`. WER = (substitutions + deletions + insertions) / reference words;
+  compute it with edit distance over *words* (same algorithm as for letters). Report per clip and total.
+- **Tests**: (a) `/ask` withholds an uncited answer: monkeypatch `call_llm` to return `("HACKED.", {})`
+  and `search` to return 2 fake hits; what should `answer`, `raw_answer` and `warnings` be?
+  (b) `/search` masks PII: use `TestClient` and monkeypatch `app.main.search`; assert `question_used`.
+  (c) `text_for_speech("100 ლარი [1][2].")`: which result do you expect?
+- Plus everything in section 8 (evaluation, data, model choice).
+
+## R2.7 Interview questions this run adds
+
+1. **How do you handle customer personal data?** Masked before retrieval, LLM and logs; logs keep
+   only the masked question; verified with grep. Regex is a first layer; production adds a trained detector.
+2. **How do you defend against prompt injection?** Layers: input guard, "sources are data" prompt,
+   output checks, no tools/secrets. I measured it with an attack script: 4/7 → 6/7 on gemma4, and the
+   script found a bug in my own leak check.
+3. **Why does Georgian cost more?** Tokenizers built on English split Georgian into small pieces:
+   4.24× tokens on qwen3, 1.83× gemma4. Same price per token ⇒ up to 4× cost, context and latency.
+4. **What did you learn adding voice?** The fast Whisper model failed for Georgian; measure per
+   language, don't trust benchmarks for English; let the user correct the transcript.

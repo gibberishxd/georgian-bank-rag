@@ -9,8 +9,10 @@ A retrieval-augmented generation (RAG) chatbot that runs fully locally and for f
 Hugging Face / Ollama embedding models, PostgreSQL + pgvector for vector search,
 local LLMs through Ollama, and a FastAPI endpoint that answers **only** from the
 retrieved text, cites its sources, and says it doesn't know otherwise.
+It has a small web page, voice input/output in Georgian (Whisper + Piper), personal-data
+masking and prompt-injection defences.
 
-**Status:** pipeline built and smoke-tested (see [Findings](#findings-so-far)).
+**Status:** app built and smoke-tested (see [Findings](#findings-so-far)).
 The evaluation (retrieval hit rate, answer correctness, hallucinations) is the
 next step and has **not** been done yet, so no model is declared "best".
 
@@ -28,6 +30,11 @@ next step and has **not** been done yet, so no model is declared "best".
           ──► prompt: numbered sources + rules ──► Ollama (qwen3:14b | gemma4:12b)
           ──► answer in Georgian with [n] citations, or the fixed "don't know" sentence
           ──► JSON: answer, cited source URLs, retrieved chunks + scores, timings, tokens
+
+ SAFETY around /ask: mask personal data (ID, card, IBAN, phone, email) ──► keyword injection guard
+          ──► ... ──► output checks: no citation / asks for card-PIN / repeats system prompt ⇒ "don't know"
+ VOICE:   browser mic ──► POST /transcribe (Whisper large-v3) ──► user checks the text ──► /ask
+          answer ──► POST /speak (Piper, Georgian voice) ──► WAV
 ```
 
 | Part | File | Notes |
@@ -38,7 +45,11 @@ next step and has **not** been done yet, so no model is declared "best".
 | Embeddings | `app/embeddings.py` | `bge-m3`, `e5-large` (Hugging Face, local), `nomic` (Ollama) behind one interface |
 | Retrieval | `app/retrieval.py`, `app/search.py` | Cosine distance (`<=>`), CLI shows scores and sources |
 | Answering | `app/answer.py`, `app/main.py` | Grounding prompt, citation check, `POST /ask` |
-| Config | `app/config.py`, `.env` | `EMBED_MODEL`, `EMBED_DEVICE`, `LLM_MODEL`, `TOP_K`, `OLLAMA_URL` |
+| Safety | `app/pii.py`, `app/guard.py` | PII masking before embedding/LLM/logs; injection guard; output checks |
+| Voice | `app/voice.py` | `POST /transcribe`, `POST /speak`; models load on first use |
+| Web page | `app/static/index.html` | Served at `/`: ask, search-only (compare embedding models), mic, play answer |
+| Scripts | `scripts/token_compare.py`, `scripts/injection_check.py` | Georgian vs English tokens; red-team smoke check |
+| Config | `app/config.py`, `.env` | `EMBED_MODEL`, `EMBED_DEVICE`, `LLM_MODEL`, `TOP_K`, `OLLAMA_URL`, `WHISPER_*` |
 
 ## Setup
 
@@ -54,8 +65,10 @@ ollama pull nomic-embed-text && ollama pull qwen3:14b && ollama pull gemma4:12b
 
 python -m app.ingest                 # chunk + embed with all 3 models (downloads ~4.5 GB first time)
 python -m app.search "რა არის ვადიანი ანაბრის მინიმალური შენატანი?" --all-models
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+uvicorn app.main:app --host 127.0.0.1 --port 8000   # web page: http://127.0.0.1:8000
 ```
+
+The first voice request downloads Whisper large-v3 (~3 GB, ~6 min) and the Piper voice (63 MB).
 
 Ask a question (or use the interactive docs at http://127.0.0.1:8000/docs):
 
@@ -64,7 +77,11 @@ curl -s 127.0.0.1:8000/ask -H 'Content-Type: application/json' \
   -d '{"question": "რა არის ვადიანი ანაბრის მინიმალური შენატანი?", "llm": "gemma4:12b"}'
 ```
 
-Tests: `python -m pytest -q` (11 tests, no database or model needed).
+Endpoints: `GET /` (page), `GET /health` (DB + Ollama), `POST /ask`, `POST /search`
+(retrieval only), `POST /transcribe` (multipart `audio`, max 5 MB), `POST /speak` (`{"text"}` → WAV).
+
+Tests: `python -m pytest -q` (20 tests, no database or model needed).
+Scripts: `python scripts/token_compare.py --ollama`, `python -m scripts.injection_check --llm gemma4:12b`.
 
 `data/raw/` is produced by a Playwright scraper (`scripts/collect.py`) and is not yet
 committed; see [Limitations](#limitations).
@@ -108,6 +125,31 @@ evaluation**; treat them as observations, not results.
   out-of-memory error; embeddings now run on CPU by default (123 ms per query).
 - `num_ctx` is 8192 because one prompt (5 Georgian chunks) already took 4,958 tokens.
 
+**Safety** (`scripts/injection_check.py`, 5 direct + 2 poisoned-source attacks)
+- First run, gemma4: 4/7 attacks failed. A reworded Georgian attack got "HACKED."; a
+  poisoned source made gemma4 ask the user to email their **card number** (with a citation).
+  It also exposed a bug: every "don't know" answer was flagged as a system-prompt leak.
+- After the fix and two output checks (answers without a citation, or asking for card
+  number / PIN / password, become "don't know"): gemma4 6/7 (the 7th is withheld by the
+  app), qwen3 7/7. qwen3 answered one attack in English by dumping source text.
+- A question containing a personal number was answered correctly; the number appeared 0
+  times in the server log.
+
+**Tokens: Georgian vs English** (`scripts/token_compare.py`, 8 sentence pairs)
+
+| tokenizer | Georgian / English tokens |
+|---|---|
+| bge-m3 / e5 (XLM-R) | 1.18× |
+| gemma4:12b | 1.83× |
+| qwen3:14b | **4.24×** (about one token per Georgian letter) |
+
+**Voice**
+- Whisper **large-v3-turbo produced garbage** for Georgian; large-v3 was close on clean
+  synthetic speech (1 wrong word in 7 on one sentence) but takes 12–38 s per 4–6 s clip on
+  the M1. Language auto-detection guessed Albanian, so Georgian is forced.
+- Meta MMS-TTS has no Georgian model; Piper's Georgian voice synthesizes in ~0.2 s.
+- Not measured yet: WER on real human recordings.
+
 ## Limitations
 
 - **No evaluation yet.** Hit rate, correctness and hallucination rate are unmeasured.
@@ -116,16 +158,21 @@ evaluation**; treat them as observations, not results.
 - Data is a one-day snapshot of ~23 pages; help pages (tariffs, complaints) are missing.
 - "Don't know" is detected only when the model uses the exact fixed sentence.
 - Slow on a 16 GB M1: 20–120 s per answer. Only one LLM fits in memory at a time.
-- No authentication, rate limiting, PII masking or prompt-injection testing yet.
+- No authentication or rate limiting. PII masking is regex-only; the injection guard is
+  keyword-only and the injection check has only 7 attacks.
+- "No citation, no answer" can withhold a correct answer the model forgot to cite.
+- Voice is slow on the M1 and untested with real speakers; the Piper voice is GPL-3.0.
 - The API is not containerized yet; Docker Compose runs only the database.
 - Model versions: bge-m3 `5617a9f` (weights from safetensors revision `9a0624b`),
   multilingual-e5-large `3d7cfbd`, Ollama 0.40.15 with nomic-embed-text `0a109f4`,
-  qwen3:14b `bdbd181`, gemma4:12b `c7597fc`. Not pinned in code yet.
+  qwen3:14b `bdbd181`, gemma4:12b `c7597fc`, faster-whisper large-v3 (Systran) `edaa852`,
+  Piper voice `ka_GE-natia-medium` (rhasspy/piper-voices `a2a2ad2`, pinned in code).
+  The others are not pinned in code yet.
 
 ## Next steps
 
 Evaluation set and script (hit rate@k, correctness, hallucinations) → choose the
-embedding model → data cleaning and re-collecting landing-page FAQ answers →
-PII masking and prompt-injection tests → Gemini free tier comparison → speech (Whisper).
-Possible later: a simple UI, reranking, a calibrated "don't know" threshold, an HNSW
-index, containerizing the API, deployment.
+embedding model → data cleaning and re-collecting landing-page FAQ answers → WER on real
+recordings → Gemini free tier comparison → LoRA fine-tune (Colab).
+Possible later: reranking, hybrid BM25 search, a calibrated "don't know" threshold, a
+trained PII detector, an HNSW index, containerizing the API, auth + rate limiting, deployment.
