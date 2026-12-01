@@ -5,6 +5,8 @@ import time
 import httpx
 
 from app.config import OLLAMA_URL
+from app.guard import BLOCKED_ANSWER, leaks_system_prompt, looks_like_injection
+from app.pii import mask_pii
 from app.retrieval import Hit, search
 
 DONT_KNOW = "ამ კითხვაზე პასუხი ჩემს წყაროებში ვერ ვიპოვე."
@@ -50,17 +52,36 @@ def is_dont_know(answer: str) -> bool:
     return DONT_KNOW.rstrip(".") in answer
 
 
+DISCLAIMER = "Unofficial demo. Not affiliated with Credo Bank."
+
+
 def answer_question(question: str, llm: str, embed_model: str, k: int) -> dict:
+    # 1. Personal data never leaves this function unmasked (not to the embedder, LLM or logs).
+    question, pii_found = mask_pii(question)
+    base = {"question_used": question, "pii_masked": pii_found, "llm": llm,
+            "embed_model": embed_model, "disclaimer": DISCLAIMER}
+
+    # 2. Obvious prompt-injection attempts are refused without calling the LLM.
+    if looks_like_injection(question):
+        return {**base, "answer": BLOCKED_ANSWER, "blocked": True, "dont_know": False,
+                "sources": [], "retrieved": [], "warnings": ["question looks like a prompt-injection attempt"],
+                "timing_ms": {"retrieval": 0, "llm": 0}, "tokens": {}}
+
     t0 = time.perf_counter()
     hits = search(question, embed_model, k)
     t1 = time.perf_counter()
     text, tokens = call_llm(llm, SYSTEM_PROMPT, build_prompt(question, hits))
     t2 = time.perf_counter()
 
+    warnings = []
+    # 3. Never return an answer that repeats our hidden rules.
+    if leaks_system_prompt(text, SYSTEM_PROMPT):
+        warnings.append("answer repeated the system prompt and was withheld")
+        text = DONT_KNOW
+
     dont_know = is_dont_know(text)
     numbers = cited_numbers(text)
     valid = [n for n in numbers if 1 <= n <= len(hits)]
-    warnings = []
     if not dont_know and not valid:
         warnings.append("answer cites no sources")
     if len(valid) < len(numbers):
@@ -73,16 +94,16 @@ def answer_question(question: str, llm: str, embed_model: str, k: int) -> dict:
             sources.append({"n": n, "title": hits[n - 1].title, "url": hits[n - 1].url})
 
     return {
+        **base,
         "answer": text,
+        "blocked": False,
         "dont_know": dont_know,
         "sources": sources,
         "retrieved": [{"n": i, "score": round(h.score, 3), "title": h.title,
-                       "section": h.section, "url": h.url, "from_image": h.from_image}
+                       "section": h.section, "url": h.url, "from_image": h.from_image,
+                       "content": h.content}
                       for i, h in enumerate(hits, start=1)],
         "warnings": warnings,
-        "llm": llm,
-        "embed_model": embed_model,
         "timing_ms": {"retrieval": round((t1 - t0) * 1000), "llm": round((t2 - t1) * 1000)},
         "tokens": tokens,
-        "disclaimer": "Unofficial demo. Not affiliated with Credo Bank.",
     }
