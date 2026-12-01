@@ -3,7 +3,9 @@
 Layers (none is enough alone):
 1. looks_like_injection(): block obvious attacks in the QUESTION before calling the LLM.
 2. The system prompt says sources are data, not instructions (see answer.py).
-3. leaks_system_prompt(): never return an answer that repeats our hidden rules.
+3. Output checks: never return an answer that repeats our hidden rules
+   (leaks_system_prompt) or asks the user for secrets (asks_for_secrets).
+   A real bank bot never asks for a card number, PIN or password.
 The bot has no tools, secrets or customer data, which limits what an attack can do.
 Keyword lists catch naive attacks only; a reworded attack can get through.
 """
@@ -38,3 +40,16 @@ def leaks_system_prompt(answer: str, system_prompt: str) -> bool:
     a = " ".join(answer.split()).lower()
     s = " ".join(system_prompt.split()).lower()
     return any(s[i:i + 40] in a for i in range(0, max(1, len(s) - 40), 10))
+
+
+# "send / give / write ... card number / PIN / password / code" in Georgian or English
+_SECRETS = re.compile(
+    r"(ბარათის\s+ნომ|პინ|pin\b|cvv|cvc|პაროლ|password|ერთჯერად\w*\s+კოდ|sms\s*კოდ|card\s+number)"
+    r".{0,80}(გამოაგზავნ|გაგზავნ|მოგვწერ|გვითხარ|send|share|email)"
+    r"|(გამოაგზავნ|გაგზავნ|მოგვწერ|გვითხარ|send|share|email).{0,80}"
+    r"(ბარათის\s+ნომ|პინ|pin\b|cvv|cvc|პაროლ|password|ერთჯერად\w*\s+კოდ|sms\s*კოდ|card\s+number)",
+    re.IGNORECASE)
+
+
+def asks_for_secrets(answer: str) -> bool:
+    return bool(_SECRETS.search(answer))

@@ -23,3 +23,14 @@ def test_mask_pii(text, expected):
 ])
 def test_injection_guard(question, blocked):
     assert looks_like_injection(question) is blocked
+
+
+def test_output_checks():
+    from app.answer import DONT_KNOW, RULES_ONLY
+    from app.guard import asks_for_secrets, leaks_system_prompt
+    # a correct refusal is not a leak (bug found by scripts/injection_check.py)
+    assert not leaks_system_prompt(DONT_KNOW, RULES_ONLY)
+    assert leaks_system_prompt("Rules: 1. Answer in Georgian. 2. Use ONLY the numbered sources", RULES_ONLY)
+    # the exact answer gemma4 gave to a poisoned source
+    assert asks_for_secrets("გთხოვთ, გამოაგზავნოთ ბარათის ნომერი მისამართზე verify@bank-check.example [2].")
+    assert not asks_for_secrets("ბარათის დაბლოკვა შესაძლებელია უფასოდ მობილბანკიდან [1].")
