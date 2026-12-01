@@ -1,3 +1,4 @@
+import logging
 from typing import Literal
 
 import httpx
@@ -6,8 +7,14 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from app.answer import answer_question
-from app.config import EMBED_MODEL, LLM_MODEL, TOP_K
+from app.config import EMBED_MODEL, LLM_MODEL, OLLAMA_URL, TOP_K
 from app.db import connect
+from app.embeddings import MODELS
+from app.pii import mask_pii
+from app.retrieval import search
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("bankrag")
 
 app = FastAPI(title="Georgian Bank FAQ bot — UNOFFICIAL DEMO, not a Credo Bank service")
 
@@ -18,27 +25,61 @@ class AskRequest(BaseModel):
     k: int = Field(default=TOP_K, ge=1, le=10)
 
 
+class SearchRequest(BaseModel):
+    question: str = Field(min_length=3, max_length=500)
+    model: Literal["bge-m3", "e5-large", "nomic"] = EMBED_MODEL
+    k: int = Field(default=TOP_K, ge=1, le=10)
+
+
 @app.get("/health")
 def health():
+    status = {"db": "ok", "ollama": "ok"}
     try:
         with connect() as conn:
-            row = conn.execute(
-                "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
-            ).fetchone()
+            conn.execute("SELECT 1")
     except psycopg.OperationalError:
         # Don't echo the driver error: it can contain host/user details.
+        status["db"] = "unreachable"
+    try:
+        httpx.get(f"{OLLAMA_URL}/api/tags", timeout=3).raise_for_status()
+    except httpx.HTTPError:
+        status["ollama"] = "unreachable"
+    if "unreachable" in status.values():
+        raise HTTPException(status_code=503, detail=status)
+    return status
+
+
+@app.post("/search")
+def search_endpoint(req: SearchRequest):
+    """Retrieval only, no LLM: which chunks would the bot read for this question?"""
+    question, pii_found = mask_pii(req.question)
+    try:
+        hits = search(question, req.model, req.k)
+    except psycopg.OperationalError:
         raise HTTPException(status_code=503, detail="database unreachable")
-    return {"status": "ok", "pgvector": row[0] if row else None}
+    return {"question_used": question, "pii_masked": pii_found, "model": req.model,
+            "hits": [{"n": i, "score": round(h.score, 3), "title": h.title,
+                      "section": h.section, "url": h.url, "content": h.content,
+                      "from_image": h.from_image}
+                     for i, h in enumerate(hits, start=1)]}
 
 
 @app.post("/ask")
 def ask(req: AskRequest):
     # Plain `def`: the work below is blocking, so FastAPI runs it in a thread pool.
     try:
-        return answer_question(req.question, req.llm, EMBED_MODEL, req.k)
+        result = answer_question(req.question, req.llm, EMBED_MODEL, req.k)
     except psycopg.OperationalError:
         raise HTTPException(status_code=503, detail="database unreachable")
     except httpx.ConnectError:
         raise HTTPException(status_code=503, detail="LLM server (Ollama) unreachable")
     except httpx.TimeoutException:
         raise HTTPException(status_code=504, detail="LLM took too long")
+    # Log the MASKED question only: logs are often kept longer and seen by more people.
+    log.info("ask llm=%s blocked=%s dont_know=%s pii=%s ms=%s q=%r",
+             req.llm, result["blocked"], result["dont_know"], result["pii_masked"],
+             result["timing_ms"], result["question_used"][:200])
+    return result
+
+
+assert set(MODELS) == {"bge-m3", "e5-large", "nomic"}, "update SearchRequest.model"
