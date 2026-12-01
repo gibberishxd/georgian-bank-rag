@@ -3,7 +3,7 @@ from typing import Literal
 
 import httpx
 import psycopg
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from app.answer import answer_question
@@ -12,6 +12,7 @@ from app.db import connect
 from app.embeddings import MODELS
 from app.pii import mask_pii
 from app.retrieval import search
+from app.voice import synthesize, transcribe
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bankrag")
@@ -80,6 +81,33 @@ def ask(req: AskRequest):
              req.llm, result["blocked"], result["dont_know"], result["pii_masked"],
              result["timing_ms"], result["question_used"][:200])
     return result
+
+
+MAX_AUDIO_BYTES = 5 * 1024 * 1024   # ~1-5 minutes of compressed speech
+
+
+class SpeakRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+
+
+@app.post("/transcribe")
+def transcribe_endpoint(audio: UploadFile):
+    """Georgian speech -> text. The user checks/edits the text before asking:
+    Whisper makes mistakes in Georgian, and a wrong word changes the answer."""
+    data = audio.file.read(MAX_AUDIO_BYTES + 1)
+    if len(data) > MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="audio file too large (max 5 MB)")
+    try:
+        text = transcribe(data)
+    except ValueError:   # PyAV's decoding errors (av.error.FFmpegError) are ValueErrors
+        raise HTTPException(status_code=400, detail="could not read the audio file")
+    return {"text": text}   # not logged: it may contain personal data
+
+
+@app.post("/speak")
+def speak_endpoint(req: SpeakRequest):
+    """Text -> Georgian speech (WAV)."""
+    return Response(content=synthesize(req.text), media_type="audio/wav")
 
 
 assert set(MODELS) == {"bge-m3", "e5-large", "nomic"}, "update SearchRequest.model"

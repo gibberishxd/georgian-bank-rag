@@ -26,3 +26,11 @@ LLM_MODEL = os.getenv("LLM_MODEL", "qwen3:14b")
 ALLOWED_LLMS = ("qwen3:14b", "gemma4:12b")
 
 TOP_K = int(os.getenv("TOP_K", "5"))
+
+# Speech-to-text (Whisper via faster-whisper). large-v3 because large-v3-turbo
+# produced garbage for Georgian. CPU + int8 by default for the same memory reason
+# as EMBED_DEVICE; WHISPER_DEVICE=mps WHISPER_COMPUTE=float16 was ~1.4x faster
+# in our check (experimental backend).
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "large-v3")
+WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", "cpu")
+WHISPER_COMPUTE = os.getenv("WHISPER_COMPUTE", "int8")
