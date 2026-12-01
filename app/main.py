@@ -1,9 +1,11 @@
 import logging
+from pathlib import Path
 from typing import Literal
 
 import httpx
 import psycopg
 from fastapi import FastAPI, HTTPException, Response, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app.answer import answer_question
@@ -30,6 +32,12 @@ class SearchRequest(BaseModel):
     question: str = Field(min_length=3, max_length=500)
     model: Literal["bge-m3", "e5-large", "nomic"] = EMBED_MODEL
     k: int = Field(default=TOP_K, ge=1, le=10)
+
+
+@app.get("/", include_in_schema=False)
+def ui():
+    """One static page; all logic is in its <script>, which calls the endpoints below."""
+    return FileResponse(Path(__file__).parent / "static" / "index.html")
 
 
 @app.get("/health")
